@@ -12,16 +12,21 @@
 #define TILE_SIZE 1
 #define WIDTH 1000
 #define HEIGHT 1000
-#define PARTICLE_COUNT 500
-#define PARTICLE_SIZE 10
+#define PARTICLE_COUNT 2000
+#define PARTICLE_SIZE 5
 #define GAP 1
-#define TARGET_FPS 60
-#define DAMPENING 0.5f
-#define ELASTIC_DAMPENING 0.1f
+#define TARGET_FPS 100
+#define DAMPENING 0.8f
+#define ELASTIC_DAMPENING 0.9f
 #define DENSITY_DIFF_FACTOR 1
-#define FAST 80
-#define SLOW 40
+#define FAST 100
+#define SLOW 50
 #define FONT_SIZE 20
+#define GOD_PULL 100.0f
+#define DRAG_COEFF 0.99f
+#define BOUNCE 0.2f
+#define FLOOR_FRICTION 0.9f
+#define TOO_SLOW 5.0f
 
 typedef struct{
     float x;
@@ -43,12 +48,14 @@ void stepOne();
 void handleCollision(particle* P1);
 float euc_dist_square(float x1,float y1,float x2,float y2);
 void updateVelocity(particle* p1,particle* p2);
-float dotProd(Vec2 a,Vec2 b){return (a.x * b.x)+(a.y * b.y);}
-void scalarMult(float scalar,Vec2* vector);
+Vec2 scalarMult(float scalar,Vec2 vector){return (Vec2){scalar*vector.x,scalar*vector.y};}
 Vec2 vectorSub(Vec2 v1,Vec2 v2);
 float magnitude(Vec2 a){return (sqrt(square(a.x)+square(a.y)));}
 float getRandVel(int absLimit);
 void applyAcc(particle* a,float time);
+void followGod(particle* a);
+void applyDrag(particle* a);
+float dotProd(Vec2 a,Vec2 b){return (a.x * b.x)+(a.y * b.y);}
 
 //colors
 Color GREY={128,128,128,255};
@@ -60,7 +67,7 @@ Color GREY={128,128,128,255};
 
 
 particle* P;
-Vec2 gravity={0.0f,20.0f};
+Vec2 gravity={0.0f,500.0f};
 
 
 
@@ -70,7 +77,7 @@ int main()
     srand(time(NULL));
     init(PARTICLE_COUNT);
     // InitWindow(GetMonitorWidth(0),GetMonitorHeight(0),"FLUID_SIM");
-    InitWindow(WIDTH,HEIGHT,"FLUID_SIM");
+    InitWindow(WIDTH,HEIGHT,TextFormat("FLUID_SIM- %d x %d",PARTICLE_COUNT,PARTICLE_SIZE));
     SetTargetFPS(TARGET_FPS);
     while(!WindowShouldClose())
     {
@@ -116,6 +123,7 @@ void render()
     {
         particle* current=P+i;
         DrawCircle((int) current->pos.x,(int) current->pos.y,PARTICLE_SIZE,current->visual);
+        // DrawText(TextFormat("%d",(int)magnitude(current->vel)), current->pos.x, current->pos.y, 5, BLACK);
     }
 }
 
@@ -131,6 +139,8 @@ void stepOne()
         current->pos.x+=dx;
         current->pos.y+=dy;
         applyAcc(current,dt);
+        followGod(current);
+        applyDrag(current);
         const int scalar_speed=magnitude(current->vel);
         current->visual=(abs(scalar_speed)>FAST)?
             RED : (abs(scalar_speed)>SLOW)?
@@ -139,11 +149,18 @@ void stepOne()
         if(current->pos.y >= HEIGHT-PARTICLE_SIZE)
         {
             current->pos.y=(HEIGHT-PARTICLE_SIZE) * 1.0f;
-            current->vel.y*=-1.0f * (1-DAMPENING);
+            if (fabs(current->vel.y) < TOO_SLOW) 
+            {
+                current->vel.y = 0;
+                current->vel.x*=FLOOR_FRICTION;
+            }
+            else{
+                current->vel.y*=-DAMPENING;
+            }
         }
         else if(current->pos.y <= PARTICLE_SIZE)
         {
-            current->pos.y=(PARTICLE_SIZE) * 1.0f;
+            current->pos.y=(PARTICLE_SIZE+GAP) * 1.0f;
             current->vel.y*=-1.0f * (1-DAMPENING);
         }
         if(current->pos.x >= WIDTH-PARTICLE_SIZE)
@@ -153,7 +170,7 @@ void stepOne()
         }
         else if(current->pos.x <= PARTICLE_SIZE)
         {
-            current->pos.x=(PARTICLE_SIZE) * 1.0f;
+            current->pos.x=(PARTICLE_SIZE+GAP) * 1.0f;
             current->vel.x*=-1.0f * (1-DAMPENING);
         }
         handleCollision(current);
@@ -165,15 +182,21 @@ void stepOne()
 void handleCollision(particle* P1)
 {
     const int unqid=P1->id;
-    for(int i=0;i<PARTICLE_COUNT;i++)
+    for(int i=unqid+1;i<PARTICLE_COUNT;i++)
     {
         particle* P2=P+i;
         if(P2->id==unqid)continue;
         const float dist=euc_dist_square(P1->pos.x,P1->pos.y,P2->pos.x,P2->pos.y);
         if(dist<=square(PARTICLE_SIZE*2))
         {
-            P1->visual=BLUE;
-            updateVelocity(P1,P2);
+            Vec2 relVel=vectorSub(P1->vel,P2->vel);
+            Vec2 relPos=vectorSub(P1->pos,P2->pos);
+            if(dotProd(relVel,relPos)<0)
+            {
+                P1->visual=BLUE;
+                P2->visual=BLUE;    
+                updateVelocity(P1,P2);
+            }
         }
     }
 }
@@ -207,8 +230,8 @@ void updateVelocity(particle* p1,particle* p2)
         p2->pos.y-=offset.y;
     }
     //calculate scalar result
-    const float massC1=(2*m2)/(m1+m2);
-    const float massC2=(2*m1)/(m1+m2);
+    const float massC1=((1+BOUNCE)*m2)/(m1+m2);
+    const float massC2=((1+BOUNCE)*m1)/(m1+m2);
 
     const Vec2 diffVel1=vectorSub(p1->vel,p2->vel);
     const Vec2 diffVel2=vectorSub(p2->vel,p1->vel);
@@ -217,23 +240,23 @@ void updateVelocity(particle* p1,particle* p2)
     const float scalarR1=massC1 * (dotProd(diffVel1,displacementVec1)/dist);
     const float scalarR2=massC2 * (dotProd(diffVel2,displacementVec2)/dist);
 
-    scalarMult(scalarR1,&displacementVec1);
-    scalarMult(scalarR2,&displacementVec2);
-
-    scalarMult((1-ELASTIC_DAMPENING),&displacementVec1);
-    scalarMult((1-ELASTIC_DAMPENING),&displacementVec2);
-
-    p1->vel=vectorSub(p1->vel,displacementVec1);
-    p2->vel=vectorSub(p2->vel,displacementVec2);
+    if(magnitude(diffVel1)>TOO_SLOW)
+    {
+        p1->vel=vectorSub(p1->vel,scalarMult(scalarR1,displacementVec1));
+        p2->vel=vectorSub(p2->vel,scalarMult(scalarR2,displacementVec2));
+    }
+    else if (magnitude(diffVel1) < 10.0f && p1->pos.y < p2->pos.y) {
+        p1->vel.y *= 0.5f; 
+        p2->vel.y *= 0.5f;
+    }   
+    else{
+        p1->vel=scalarMult(0.8f,p1->vel);
+        p2->vel=scalarMult(0.8f,p2->vel);
+    }
 
 }
 
-//function to perfiorm saclear mult
-void scalarMult(float scalar,Vec2* vector)
-{
-    vector->x=scalar*vector->x;
-    vector->y=scalar*vector->y;
-}
+
 //function to perform vector sub
 Vec2 vectorSub(Vec2 v1,Vec2 v2)
 {
@@ -254,4 +277,34 @@ void applyAcc(particle* a,float time)
 {
     a->vel.x+=gravity.x * time;
     a->vel.y+=gravity.y * time;
+}
+
+//function that make a particle follow the cursor
+void followGod(particle* a)
+{
+    Vector2 mousecords=GetMousePosition();
+    const float screenDiag= sqrt(euc_dist_square(0,0,WIDTH,HEIGHT));
+    float dist=sqrt(euc_dist_square(mousecords.x,mousecords.y,a->pos.x,a->pos.y));
+    if(dist<=1.0f)return;
+    if(mousecords.x>=WIDTH || mousecords.y>=HEIGHT || mousecords.x<0 || mousecords.y<0)return;
+    Vec2 dirVector={
+        (mousecords.x - a->pos.x)/dist,
+        (mousecords.y - a->pos.y)/dist
+    };
+    dirVector=scalarMult(GOD_PULL*(dist/screenDiag),dirVector);
+    a->vel.x+=dirVector.x;
+    a->vel.y+=dirVector.y;
+    const float frictionSphere=PARTICLE_SIZE*5.0f;
+    if(dist<frictionSphere)
+    {
+        const float friction=1.0f-(dist/frictionSphere);
+        a->vel.x*=1.0f-(friction*0.2f);
+        a->vel.y*=1.0f-(friction*0.2f);
+    }
+}
+//fucntion that applies drag
+void applyDrag(particle* a)
+{
+    a->vel.x*=DRAG_COEFF;
+    a->vel.y*=DRAG_COEFF;
 }
